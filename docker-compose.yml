@@ -1,0 +1,22 @@
+# Start everything with one command:  docker compose up
+# Then open  http://localhost:3000         (patient view)
+#            http://localhost:3000/doctor  (doctor view)
+#
+# No .env file and no API keys are required. The variables below all have safe
+# defaults, so this file works on its own.
+services:
+  arovia:
+    build: .
+    image: arovia/app:1.0.0
+    container_name: arovia
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      # 1 = start with the three demo patients, 0 = empty queue
+      SEED_DEMO_PATIENTS: ${SEED_DEMO_PATIENTS:-1}
+      # Optional LLM. Leave the key empty to run on the built-in offline engine.
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+    restart: unless-stopped

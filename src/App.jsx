@@ -1,0 +1,413 @@
+// AROVIA front-end: patient intake (voice-first, chips and typing as fallback)
+// and the doctor queue at /doctor. Mobile-first, large touch targets.
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LANGUAGES, DEFAULT_LANGUAGE, SUMMARY_FIELDS } from '../shared/constants.js';
+import { t } from '../shared/phrases.js';
+import { api } from './lib/api.js';
+import { support, listen, speak, stopSpeaking } from './lib/speech.js';
+
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const SPOKEN_ROLES = new Set(['arovia']);
+
+function useSession(lang) {
+  const [session, setSession] = useState(null);
+  const [error, setError] = useState('');
+  const start = useCallback(async (language) => {
+    setError('');
+    const s = await api.createSession(language);
+    setSession(s);
+    return s;
+  }, []);
+  const send = useCallback(async (fn) => {
+    try {
+      const s = await fn();
+      setSession(s);
+      return s;
+    } catch (e) {
+      setError(e.message);
+      return null;
+    }
+  }, []);
+  return { session, error, start, send };
+}
+
+// ── Patient flow ───────────────────────────────────────────────────────────
+function Patient() {
+  const [stage, setStage] = useState('language');
+  const [lang, setLang] = useState(DEFAULT_LANGUAGE);
+  const [voice, setVoice] = useState(true);
+  const { session, error, start, send } = useSession(lang);
+
+  const begin = async (l) => {
+    setLang(l);
+    const s = await start(l);
+    if (s) setStage('consent');
+  };
+
+  if (stage === 'language') return <LanguageScreen onPick={begin} />;
+  if (stage === 'consent') return <ConsentScreen lang={lang} onYes={() => setStage('talk')} />;
+  return (
+    <TalkScreen
+      lang={lang}
+      session={session}
+      error={error}
+      voice={voice}
+      onToggleVoice={() => setVoice((v) => !v)}
+      send={send}
+      onRestart={() => {
+        stopSpeaking();
+        setStage('language');
+      }}
+    />
+  );
+}
+
+function LanguageScreen({ onPick }) {
+  return (
+    <div className="screen center">
+      <div className="brand">AROVIA</div>
+      <h1 className="title">Speak before you see the doctor</h1>
+      <p className="sub">Sehat ki baat, AROVIA ke saath</p>
+      <h2 className="label">Choose your language · भाषा चुनें</h2>
+      <div className="lang-grid">
+        {LANGUAGES.map((l) => (
+          <button key={l.code} className="btn lang" onClick={() => onPick(l.code)} lang={l.code}>
+            <span className="native">{l.native}</span>
+            <span className="pick">{l.pick}</span>
+          </button>
+        ))}
+      </div>
+      <p className="foot">AROVIA only notes what you say. It never diagnoses or gives medicine.</p>
+    </div>
+  );
+}
+
+function ConsentScreen({ lang, onYes }) {
+  return (
+    <div className="screen center">
+      <div className="card">
+        <h1 className="title">{t(lang, 'consentTitle')}</h1>
+        <p className="big">{t(lang, 'consent')}</p>
+        <button className="btn primary xl" onClick={onYes}>{t(lang, 'consentButton')}</button>
+      </div>
+    </div>
+  );
+}
+
+function TalkScreen({ lang, session, error, voice, onToggleVoice, send, onRestart }) {
+  const [listening, setListening] = useState(false);
+  const [typing, setTyping] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [cantHear, setCantHear] = useState(0);
+  const [blocked, setBlocked] = useState(false);
+  const speech = useMemo(() => support(), []);
+  const bottom = useRef(null);
+  const reply = session?.reply;
+  const done = reply?.done;
+  const urgent = reply?.phase === 'urgent';
+
+  useEffect(() => {
+    if (reply?.speak && !done) speak(reply.speak, lang, voice);
+    return () => stopSpeaking();
+  }, [reply?.speak, done, lang, voice]);
+
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: 'end' });
+  }, [session?.transcript?.length, reply?.phase]);
+
+  const submit = useCallback((payload) => send(() => api.turn(session.id, payload)), [send, session?.id]);
+
+  const startListening = useCallback(() => {
+    if (!speech.recognition || listening) return;
+    stopSpeaking();
+    setListening(true);
+    listen(speech.SR, lang, {
+      onFinal: (text, confidence) => {
+        setListening(false);
+        if (!text) {
+          setCantHear((n) => n + 1);
+          return;
+        }
+        submit({ text, kind: 'voice', confidence });
+      },
+      onError: () => {
+        setListening(false);
+        setBlocked(true);
+      }
+    });
+  }, [speech, lang, listening, submit]);
+
+  // Pulse the mic once per turn: speak first, then open the mic after the prompt.
+  useEffect(() => {
+    if (!session || done || typing) return;
+    const delay = voice ? 1200 + Math.min(4000, (reply?.speak?.length || 0) * 45) : 300;
+    const id = setTimeout(startListening, delay);
+    return () => clearTimeout(id);
+  }, [reply?.speak, session?.pending, done, typing, voice]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const press = (chip) => {
+    stopSpeaking();
+    if (reply?.phase === 'verify' && chip.value === 'no') {
+      startListening();
+      return;
+    }
+    if (reply?.phase === 'verify' && chip.value === 'yes') {
+      submit({ text: reply.heard, kind: 'voice', confirmed: true });
+      return;
+    }
+    if (reply?.phase === 'confirm') {
+      send(() => api.confirm(session.id, { ok: chip.value === 'yes' }));
+      return;
+    }
+    submit({ text: '', kind: 'chip', value: chip.value });
+  };
+
+  const typeSubmit = (e) => {
+    e.preventDefault();
+    if (!draft.trim()) return;
+    const text = draft.trim();
+    setDraft('');
+    setTyping(false);
+    if (reply?.phase === 'confirm') send(() => api.confirm(session.id, { ok: false, correction: text }));
+    else submit({ text, kind: 'typed' });
+  };
+
+  if (done) return <FinishScreen lang={lang} reply={reply} token={session?.token} urgent={urgent} onRestart={onRestart} />;
+
+  const prompt = reply?.phase === 'verify' ? `${t(lang, 'didYouSay')} ${reply.heard}` : reply?.speak || session?.transcript?.at(-1)?.text;
+  const chips = reply?.chips || [];
+  const showFallback = cantHear >= 3 || !speech.recognition || blocked;
+
+  return (
+    <div className="screen talk">
+      <header className="top">
+        <span className="brand sm">AROVIA</span>
+        <span className="pill">{session?.questionCount || 0} / {session?.maxQuestions || 8}</span>
+        <button className="btn ghost sm" onClick={onToggleVoice}>{voice ? '🔊' : '🔇'}</button>
+        <button className="btn ghost sm" onClick={onRestart}>{t(lang, 'startOver')}</button>
+      </header>
+      <div className="transcript" aria-live="polite">
+        {(session?.transcript || []).slice(-6).map((line, i) => (
+          <div key={`${i}-${line.at}`} className={`bubble ${line.role}`}>
+            <span>{line.text}</span>
+          </div>
+        ))}
+        {listening && <div className="bubble patient listening"><span className="dots"><i /><i /><i /></span></div>}
+      </div>
+      <div className="prompt-wrap">
+        <p className="prompt" lang={lang}>{prompt}</p>
+        {showFallback && cantHear > 0 && <p className="warn">{t(lang, 'cantHearFinal')}</p>}
+        {error && <p className="error">{error}</p>}
+        {chips.length > 0 && (
+          <div className="chips">
+            {chips.map((chip) => (
+              <button key={chip.text + chip.value} className={`btn chip ${reply?.phase === 'confirm' ? 'xl' : ''}`} onClick={() => press(chip)}>
+                {chip.text}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="controls">
+          {!typing && (
+            <button
+              className={`mic ${listening ? 'pulse' : ''}`}
+              onClick={startListening}
+              disabled={!speech.recognition}
+              aria-label={t(lang, 'listening')}
+            >
+              <Mic />
+            </button>
+          )}
+          {typing ? (
+            <form className="typebox" onSubmit={typeSubmit}>
+              <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={t(lang, 'typePlaceholder')} autoFocus />
+              <button className="btn primary" type="submit">{t(lang, 'send')}</button>
+            </form>
+          ) : (
+            <button className="btn ghost" onClick={() => setTyping(true)}>{t(lang, 'typeInstead')}</button>
+          )}
+        </div>
+        <div className="row">
+          <button className="btn danger" onClick={() => send(() => api.nurse(session.id))}>{t(lang, 'callNurse')}</button>
+        </div>
+        {blocked && <p className="warn">{t(lang, 'micBlocked')}</p>}
+        {!speech.recognition && <p className="warn">{t(lang, 'voiceUnavailable')}</p>}
+      </div>
+      <div ref={bottom} />
+    </div>
+  );
+}
+
+function Mic() {
+  return (
+    <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true">
+      <path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z" />
+    </svg>
+  );
+}
+
+function FinishScreen({ lang, reply, token, urgent, onRestart }) {
+  const lines = (reply.speak || '').split('. ').filter(Boolean);
+  return (
+    <div className={`screen center ${urgent ? 'urgent' : ''}`}>
+      <h1 className="title xl">{urgent ? t(lang, 'urgent') : t(lang, 'nurseCalled')}</h1>
+      {urgent && <p className="big bold">{t(lang, 'urgentBody')}</p>}
+      {token && <p className="token">{t(lang, 'token', { n: token })}</p>}
+      <p className="big">{t(lang, 'wait')}</p>
+      <div className="card small">
+        {SUMMARY_FIELDS.map((f) => (
+          <p key={f.key}><strong>{f.label}:</strong> {reply.summary?.[f.key]}</p>
+        ))}
+      </div>
+      <button className="btn primary xl" onClick={onRestart}>{t(lang, 'startOver')}</button>
+      <span className="muted">{lines.join(' ')}</span>
+    </div>
+  );
+}
+
+// ── Doctor page ────────────────────────────────────────────────────────────
+function Doctor() {
+  const [data, setData] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [patient, setPatient] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState({});
+  const [msg, setMsg] = useState('');
+
+  const refresh = useCallback(async () => {
+    const q = await api.queue();
+    setData(q);
+    setSelected((cur) => cur || q.queue[0]?.id || null);
+    return q;
+  }, []);
+
+  useEffect(() => {
+    refresh().catch((e) => setMsg(e.message));
+    const id = setInterval(() => refresh().catch(() => {}), 5000);
+    return () => clearInterval(id);
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!selected) return setPatient(null);
+    api.patient(selected).then(setPatient).catch(() => setPatient(null));
+  }, [selected, data]);
+
+  const act = async (fn, ok) => {
+    try {
+      const p = await fn();
+      setPatient(p);
+      setMsg(ok);
+      setEditing(false);
+      await refresh();
+    } catch (e) {
+      setMsg(e.message);
+    }
+  };
+
+  const m = data?.metrics || {};
+  const fmtWait = (s) => (s == null ? '' : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`);
+
+  return (
+    <div className="screen doctor">
+      <header className="top">
+        <span className="brand sm">AROVIA</span>
+        <h1 className="title sm">Doctor queue · OPD</h1>
+        <span className="muted">No login needed for the demo · refreshes every 5 s</span>
+      </header>
+      <div className="metrics">
+        <Metric label="Waiting" value={m.queueLength} />
+        <Metric label="Completed (live)" value={m.realCompleted} />
+        <Metric label="Allergies captured" value={m.allergiesCaptured == null ? '—' : `${m.allergiesCaptured}%`} />
+        <Metric label="Medicines captured" value={m.medicinesCaptured == null ? '—' : `${m.medicinesCaptured}%`} />
+        <Metric label="Voice share" value={m.voiceShare == null ? '—' : `${m.voiceShare}%`} />
+        <Metric label="Corrected" value={m.corrected} />
+        <Metric label="Engine" value={cap(m.engine || '')} />
+      </div>
+      <div className="cols">
+        <section className="queue" aria-label="Queue">
+          {msg && <p className="msg">{msg}</p>}
+          {data?.queue?.length === 0 && <p className="muted">No patients yet. Finish an intake on the patient screen.</p>}
+          {(data?.queue || []).map((p) => (
+            <button key={p.id} className={`qitem ${p.priority} ${selected === p.id ? 'sel' : ''}`} onClick={() => setSelected(p.id)}>
+              <span className="qtop">
+                <b className="token-sm">#{p.token}</b>
+                <span className={`tag ${p.priority}`}>{p.urgent ? 'URGENT' : p.priority}</span>
+                {p.demo && <span className="tag demo">DEMO</span>}
+                {p.status === 'reviewed' && <span className="tag reviewed">REVIEWED</span>}
+              </span>
+              <span className="qmain">{p.chiefComplaint}</span>
+              <span className="qsub">{p.severity !== 'not stated' ? cap(p.severity) : ''} · {p.language} · waiting {fmtWait(p.waitingSeconds)}{p.corrections ? ` · corrected ×${p.corrections}` : ''}</span>
+            </button>
+          ))}
+        </section>
+        <section className="detail">
+          {!patient && <p className="muted">Select a patient.</p>}
+          {patient && (
+            <>
+              <div className="detail-head">
+                <div>
+                  <h2>#{patient.token} · {patient.chiefComplaint}</h2>
+                  <p className="muted">{patient.language} · {patient.questionCount} questions · intake {fmtWait(patient.intakeSeconds)} {patient.engine === 'llm' && '· LLM + offline'}</p>
+                </div>
+                <div className="row">
+                  {patient.status !== 'reviewed' && <button className="btn primary" onClick={() => act(() => api.reviewed(patient.id), 'Marked as reviewed.')}>Reviewed</button>}
+                  <button className="btn" onClick={() => { setEditing((e) => !e); setForm(patient.summary || {}); }}>{editing ? 'Cancel' : 'Edit'}</button>
+                </div>
+              </div>
+              {editing ? (
+                <form className="edit" onSubmit={(e) => { e.preventDefault(); act(() => api.edit(patient.id, form), 'Summary saved.'); }}>
+                  {SUMMARY_FIELDS.map((f) => (
+                    <label key={f.key}>
+                      <span>{f.label}</span>
+                      <textarea value={form[f.key] ?? ''} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
+                    </label>
+                  ))}
+                  <button className="btn primary" type="submit">Save summary</button>
+                </form>
+              ) : (
+                <dl className="summary">
+                  {SUMMARY_FIELDS.map((f) => (
+                    <div key={f.key} className={patient.summary?.[f.key] === 'not stated' ? 'gap' : ''}>
+                      <dt>{f.label}</dt>
+                      <dd>{patient.summary?.[f.key] === 'not stated' ? <em>not stated</em> : patient.summary?.[f.key]}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+              <details className="transcript-doc">
+                <summary>What the patient said (transcript)</summary>
+                {patient.transcript?.map((l, i) => (
+                  <p key={i} className={l.role}><b>{l.role === 'patient' ? 'Patient' : 'AROVIA'}</b> {l.text}</p>
+                ))}
+              </details>
+              <button className="btn ghost sm" onClick={() => act(() => api.reset(), 'Demo queue restored.')}>Reset demo data</button>
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function Metric({ label, value }) {
+  return (
+    <div className="metric">
+      <b>{value ?? '—'}</b>
+      <span>{label}</span>
+    </div>
+  );
+}
+
+export default function App() {
+  const doctor = typeof window !== 'undefined' && window.location.pathname.startsWith('/doctor');
+  return (
+    <>
+      {doctor ? <Doctor /> : <Patient />}
+      <nav className="switch">
+        <a href="/">{typeof window !== 'undefined' && doctor ? 'Patient intake' : 'You are on the patient screen'}</a>
+        <a href="/doctor">Doctor queue</a>
+      </nav>
+    </>
+  );
+}

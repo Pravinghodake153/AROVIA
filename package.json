@@ -1,0 +1,25 @@
+{
+  "name": "arovia",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AROVIA - voice-first patient intake assistant for Indian outpatient departments (Scaler x Wispr Flow · India Runs on Voice)",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "test": "node --test test/*.test.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "vite": "^5.4.11"
+  }
+}
