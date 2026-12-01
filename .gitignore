@@ -1,0 +1,16 @@
+# dependencies (only needed to rebuild the frontend; the Docker image does not install them)
+node_modules/
+
+# local environment
+.env
+.env.local
+.env.*.local
+
+# logs
+npm-debug.log*
+*.log
+
+# editor / OS files
+.DS_Store
+.vscode/
+.idea/

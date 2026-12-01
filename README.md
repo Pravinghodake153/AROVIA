@@ -1,108 +1,117 @@
-# AROVIA — Speak before you see the doctor
+# AROVIA — Articulate Your Symptoms Before the Consultation
 
-**Sehat ki baat, AROVIA ke saath.** A voice-first patient intake assistant for Indian OPDs.
-The patient talks in their own language while they wait; AROVIA asks a few short follow-up
-questions and writes a nine-field English summary the doctor can read in under 20 seconds.
-AROVIA never diagnoses and never suggests medicine.
+> ***Sehat ki baat, AROVIA ke saath.***  
+> A **multilingual, voice-first clinical intake concierge** engineered for high-volume Indian Outpatient Departments (OPDs).
 
-Built for the **Scaler × Wispr Flow “India Runs on Voice” hackathon** (Healthcare track).
+While patients wait in line, AROVIA converses naturally in their native tongue—gathering structured clinical context through brief, empathetic follow-up prompts and distilling the dialogue into a **concise, nine-field English clinical dossier** that a physician can assimilate in **under 20 seconds**.
 
-## Run it
+AROVIA is strictly an intake and triage companion: **it never diagnoses conditions and never prescribes or recommends medication.**
 
-**Docker (one command, no keys, no `.env` file):**
+Built for the **Scaler × Wispr Flow “India Runs on Voice” Hackathon** *(Healthcare Track)*.
+
+---
+
+## Quickstart & Deployment
+
+### Containerized Deployment (Docker)
+Zero configuration, zero API keys, and no `.env` file required:
 
 ```bash
 docker compose up --build
-# open http://localhost:3000        (patient intake)
-# open http://localhost:3000/doctor (doctor queue)
+# Patient Intake Interface : http://localhost:3000
+# Physician Triage Queue   : http://localhost:3000/doctor
 ```
 
-**Without Docker (Node 20+):**
+### Native Execution (Node.js 20+)
 
 ```bash
 npm install
 npm run build
-npm start          # serves the built app and the API on port 3000
+npm start          # Serves the compiled SPA and REST API on port 3000
 ```
 
-**Development:** `npm run dev` starts the API on `:3000` and Vite on `:5173`.
+### Local Development
+`npm run dev` launches the backend API server on `:3000` alongside the Vite hot-reload dev server on `:5173`.
 
-The app starts with **no secret keys**. Copy `.env.example` to `.env` only if you want the
-optional LLM polish: set `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL` (any OpenAI-compatible
-`/chat/completions` endpoint). Without a key the engine runs fully offline
-(`GET /api/config` reports `keyNotSet: true`) and nothing is degraded except summary phrasing.
+### Zero-Key Architecture & Optional LLM Enhancement
+AROVIA boots out-of-the-box with **no secret credentials**. To enable optional linguistic refinement via an external LLM, duplicate `.env.example` as `.env` and configure `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL` (compatible with any OpenAI-style `/chat/completions` endpoint). When unconfigured, the deterministic offline engine operates seamlessly (`GET /api/config` reports `keyNotSet: true`) with full clinical functionality intact.
 
-## How the demo works
+---
 
-1. Patient picks one of five large language buttons: Kannada, Hindi, Tamil, Telugu, Indian English.
-2. Spoken greeting, one-tap consent, then: “Please tell me what you have a problem with.”
-3. AROVIA asks one short question at a time (duration, severity, allergies, current medicines,
-   other illnesses, and for fever also cough and body pain). Maximum 8 questions.
-4. The summary is read back in the patient's language. “Yes” finishes and shows the token number;
-   “No” asks *What should I change?* and updates the summary.
-5. The patient appears in the doctor queue at `/doctor` — urgent cases first — with the summary
-   under the headings Chief complaint, Duration, Severity, Associated symptoms, Allergies,
-   Current medicines, Other illnesses, Red flags, Patient's own words, plus **Reviewed** and **Edit**.
+## Clinical Intake Workflow
 
-Three demo patients (fever, diabetic knee pain, urgent chest pain) are pre-loaded so the queue is
-never empty. Remove them with `SEED_DEMO_PATIENTS=0` or `POST /api/demo/reset` to restore them.
+1. **Vernacular Selection** — The patient chooses from five prominent language tiles: **Kannada, Hindi, Tamil, Telugu, or Indian English**.
+2. **Guided Consent & Opening Prompt** — AROVIA delivers a spoken greeting, captures one-tap informed consent, and invites the patient: *“Please tell me what you have a problem with.”*
+3. **Adaptive Follow-Up Dialogue** — The engine poses one concise question at a time—covering duration, severity, allergies, active medications, comorbidities, and (for febrile presentations) associated cough or myalgia—capped at **8 questions**.
+4. **Bidirectional Read-Back Verification** — The structured summary is narrated back in the patient’s chosen language. Confirming *“Yes”* issues a queue token; selecting *“No”* prompts *“What should I change?”* and dynamically revises the record.
+5. **Priority-Sorted Physician Queue (`/doctor`)** — Cases surface immediately in the doctor’s dashboard—**urgent presentations prioritized at the top**—organized across nine standardized clinical headings:
+   - **Chief complaint** · **Duration** · **Severity** · **Associated symptoms** · **Allergies** · **Current medicines** · **Other illnesses** · **Red flags** · **Patient’s own words**
+   - Includes one-click **Reviewed** sign-off and inline **Edit** capabilities.
 
-**No microphone or no API key?** Every question also shows large tap buttons, and “Type instead”
-accepts typed text, so the full intake can be completed without speech.
+Three representative demo patients (febrile illness, diabetic knee pain, and urgent chest pain) are pre-seeded so the triage queue is immediately demonstrable. Disable seeding with `SEED_DEMO_PATIENTS=0` or restore the baseline cohort anytime via `POST /api/demo/reset`.
 
-## Safety rules in the engine
+**Accessibility & Fallback:** Every prompt renders large tactile quick-reply chips alongside a **“Type instead”** input, ensuring the entire intake workflow remains effortless even without a microphone or external API key.
 
-- Red flags (chest pain, breathlessness, heavy bleeding, unconsciousness) in any of the five
-  languages stop the questions immediately, show **“Tell the nurse now”**, and mark the patient URGENT.
-- Anything the patient did not say is written as **“not stated”**, never as “none”.
-  “I don't know / pata nahi” also stays “not stated”.
-- The patient's own words are kept in the summary next to the structured fields.
-- If the patient asks for a diagnosis or medicine, AROVIA says the doctor will help with that.
-- An optional LLM may only *add* findings; it can never turn an allergy or medicine into “none”.
+---
 
-## Checks
+## Clinical Safety Guardrails
+
+- **Immediate Red-Flag Escalation** — Detection of critical warning signs (*chest pain, breathlessness, heavy bleeding, or unconsciousness*) in any of the five supported languages halts questioning instantly, displays **“Tell the nurse now”**, and elevates the case to **URGENT**.
+- **Strict Epistemic Integrity (“Not Stated” vs. “None”)** — Unmentioned clinical attributes are never fabricated as *“none”*; both omissions and uncertain responses (*“I don't know / pata nahi”*) are faithfully recorded as **“not stated”**.
+- **Verbatim Narrative Preservation** — The patient’s unedited words are preserved alongside the structured clinical fields to prevent loss of nuance.
+- **Non-Diagnostic Boundary** — Inquiries requesting a diagnosis or prescription are gracefully deferred to the attending physician.
+- **Additive-Only LLM Constraint** — When an optional LLM is enabled, it may only *enrich* or *add* extracted findings; it is strictly prohibited from overwriting an allergy or medication entry with *“none”*.
+
+---
+
+## Verification & Quality Assurance
+
+Both verification suites execute deterministically without any external API keys:
 
 ```bash
-npm test              # 48 unit tests (engine, dialogue, queue, LLM mock)
-node scripts/smoke.mjs # 33 end-to-end checks against a real server on port 3987
+npm test               # 48 unit tests (extraction engine, dialogue state, queue, LLM mock)
+node scripts/smoke.mjs # 33 end-to-end integration checks against a live server on port 3987
 ```
 
-Both run without any API key.
+---
 
-## Project layout
+## Repository Architecture
 
-```
-server/index.js         HTTP server: static files + JSON API (port 3000)
-server/store.js         in-memory sessions, queue, metrics
-server/seed.js          three demo patients
+```text
+server/index.js         HTTP server: static asset delivery + JSON API (port 3000)
+server/store.js         In-memory session state, priority triage queue, and operational metrics
+server/seed.js          Pre-configured clinical demo cohort
 server/engine/          lexicon.js, extract.js, dialogue.js, summary.js, llm.js
-shared/                 constants.js (languages, summary fields), phrases.js (5 languages)
-src/                    React SPA: App.jsx (patient flow + /doctor), lib/speech.js, lib/api.js
-dist/                   prebuilt front-end (used by the Docker image)
-test/                   node --test suites
-scripts/                dev.mjs, smoke.mjs
+shared/                 constants.js (supported languages, summary schema), phrases.js (5 languages)
+src/                    React SPA: App.jsx (patient intake + /doctor), lib/speech.js, lib/api.js
+dist/                   Pre-compiled frontend bundle (served by the Docker image)
+test/                   Automated node --test suites
+scripts/                dev.mjs (local orchestrator), smoke.mjs (E2E verification)
 ```
 
-## API
+---
 
-| Method | Path | Purpose |
+## REST API Reference
+
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/health` | liveness + engine mode |
-| GET | `/api/config` | languages, max questions, `keyNotSet` |
-| POST | `/api/session` | start a session `{ lang }` |
-| POST | `/api/session/:id/turn` | one patient answer (voice, chip or typed) |
-| POST | `/api/session/:id/confirm` | read-back yes / no + correction |
-| POST | `/api/session/:id/nurse` | call the nurse |
-| GET | `/api/doctor/queue` | queue (urgent first) + metrics |
-| GET | `/api/doctor/patient/:id` | full summary + transcript |
-| POST | `/api/doctor/patient/:id/reviewed` | mark reviewed |
-| POST | `/api/doctor/patient/:id/edit` | doctor edits the summary |
-| POST | `/api/demo/reset` | restore demo patients |
+| `GET` | `/api/health` | Service liveness check and active engine mode |
+| `GET` | `/api/config` | Supported languages, question ceiling, and `keyNotSet` status |
+| `POST` | `/api/session` | Initialize a new patient intake session (`{ lang }`) |
+| `POST` | `/api/session/:id/turn` | Submit a patient response (voice transcript, quick-reply chip, or text) |
+| `POST` | `/api/session/:id/confirm` | Confirm read-back summary (`yes` / `no`) or submit a correction |
+| `POST` | `/api/session/:id/nurse` | Trigger immediate nurse escalation |
+| `GET` | `/api/doctor/queue` | Retrieve priority-sorted triage queue and operational metrics |
+| `GET` | `/api/doctor/patient/:id` | Fetch full nine-field clinical summary and verbatim transcript |
+| `POST` | `/api/doctor/patient/:id/reviewed` | Mark a patient record as reviewed by the physician |
+| `POST` | `/api/doctor/patient/:id/edit` | Persist physician edits to a patient summary |
+| `POST` | `/api/demo/reset` | Restore the baseline demo patient cohort |
 
-## Known limits (honest)
+---
 
-- Speech recognition and text-to-speech use the browser's Web Speech API, so voice quality depends
-  on the browser/device (Chrome/Android works best; other browsers fall back to typing).
-- The offline engine is a lexicon and rule system, so dialects and very noisy rooms will be missed.
-- Sessions are in memory: they reset when the server restarts.
-- Not yet tested with real patients or in a real clinic workflow.
+## Known Limitations
+
+- **Browser Speech Dependencies** — Speech-to-text and text-to-speech rely on the browser’s native Web Speech API; fidelity varies by platform (Chrome on Android/Desktop offers optimal support, while unsupported browsers gracefully fall back to typed input).
+- **Deterministic Offline Lexicon** — Without an external LLM, extraction relies on a curated lexicon and rule-based parser, which may miss regional dialects or heavily degraded audio in noisy environments.
+- **Ephemeral Storage** — Sessions and queue records reside in memory and reset upon server restart.
+- **Pre-Clinical Prototype** — Built as a hackathon prototype; not yet validated in live clinical trials or production hospital workflows.

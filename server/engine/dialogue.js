@@ -297,7 +297,7 @@ function applyAnswer(session, slot, a, value) {
   mergeAnalysis(d, a);
 
   if (slot === 'opening' && value && COMPLAINTS.some((c) => c.id === value)) addComplaint(d, value, session.lang);
-  if (slot === 'opening' && !d.chief && a.text && a.text.split(' ').length >= 2 && !a.request && !GREETING.test(a.text.trim())) {
+  if (slot === 'opening' && !d.chief && a.text && a.text.split(' ').length >= 2 && !a.request && !GREETING.test(a.text.trim()) && !NEGATION.test(a.text) && !UNCERTAIN.test(a.text)) {
     const label = cap(cleanClause(a.text) || a.text).replace(/[.!?।]+$/, '').slice(0, 60);
     mergeAnalysis(d, {
       text: a.text,
@@ -349,6 +349,10 @@ function applyCorrection(session, a) {
   const d = session.data;
   const negated = splitClauses(a.text).filter((c) => NEGATION.test(c));
   if (negated.length) {
+    const positiveText = splitClauses(a.text).filter((c) => !NEGATION.test(c)).join(', ');
+    const pos = positiveText ? analyze(positiveText, { pendingSlot: 'correction' }) : null;
+    a.duration = pos ? pos.duration : null;
+    a.severity = pos ? pos.severity : null;
     const saysComplaint = (c) => {
       const entry = COMPLAINTS.find((x) => x.id === c.id);
       return entry && negated.some((cl) => entry.re.test(cl));
@@ -445,16 +449,17 @@ export function applyTurn(session, input = {}, { nextToken } = {}) {
   applyAnswer(session, session.pending, a, value);
   const d = session.data;
 
+  let prefix = '';
   if (a.request) {
     const help = t(session.lang, 'doctorWillHelp');
     if (session.pending === 'opening' && !d.chief) {
       return reply(session, 'opening', `${help} ${t(session.lang, 'openAgain')}`);
     }
-    pushLine(session, 'arovia', help);
+    prefix = `${help} `;
   }
 
   if (session.pending === 'opening' && !d.chief) {
-    return reply(session, 'opening', t(session.lang, 'openAgain'));
+    return reply(session, 'opening', `${prefix}${t(session.lang, 'openAgain')}`);
   }
 
   // Ask the next useful question, never more than MAX_QUESTIONS.
@@ -463,13 +468,13 @@ export function applyTurn(session, input = {}, { nextToken } = {}) {
     session.asked.push(next);
     session.questionCount += 1;
     session.pending = next;
-    return reply(session, 'question', t(session.lang, `q.${next}`));
+    return reply(session, 'question', `${prefix}${t(session.lang, `q.${next}`)}`);
   }
 
   session.pending = 'confirm';
   session.summary = buildSummary(d);
   const lines = readbackLines(session);
-  return reply(session, 'confirm', `${t(session.lang, 'noted')} ${lines.join(' ')} ${t(session.lang, 'confirmCorrect')}`, {
+  return reply(session, 'confirm', `${prefix}${t(session.lang, 'noted')} ${lines.join(' ')} ${t(session.lang, 'confirmCorrect')}`, {
     lines,
     chips: confirmChips(session.lang)
   });
