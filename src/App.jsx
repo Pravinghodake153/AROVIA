@@ -5,7 +5,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LANGUAGES, DEFAULT_LANGUAGE, SUMMARY_FIELDS } from '../shared/constants.js';
 import { t } from '../shared/phrases.js';
 import { api } from './lib/api.js';
-import { support, listen, speak, stopSpeaking } from './lib/speech.js';
+import { support, listen, listenWithWispr, speak, stopSpeaking } from './lib/speech.js';
+import Documentation from './Documentation.jsx';
 
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const SPOKEN_ROLES = new Set(['arovia']);
@@ -37,7 +38,12 @@ function Patient() {
   const [stage, setStage] = useState('language');
   const [lang, setLang] = useState(DEFAULT_LANGUAGE);
   const [voice, setVoice] = useState(true);
+  const [speechConfig, setSpeechConfig] = useState({ stt: 'webspeech', tts: 'webspeech' });
   const { session, error, start, send } = useSession(lang);
+
+  useEffect(() => {
+    api.config().then((c) => { if (c?.speech) setSpeechConfig(c.speech); }).catch(() => {});
+  }, []);
 
   const begin = async (l) => {
     setLang(l);
@@ -53,6 +59,7 @@ function Patient() {
       session={session}
       error={error}
       voice={voice}
+      speechConfig={speechConfig}
       onToggleVoice={() => setVoice((v) => !v)}
       send={send}
       onRestart={() => {
@@ -79,6 +86,25 @@ function LanguageScreen({ onPick }) {
         ))}
       </div>
       <p className="foot">AROVIA only notes what you say. It never diagnoses or gives medicine.</p>
+      <section className="landing-info" aria-label="How AROVIA works">
+        <div className="landing-cards">
+          <div className="landing-card">
+            <h3>1. Speak in your language</h3>
+            <p>Patients describe symptoms in Kannada, Hindi, Tamil, Telugu, or English—even mixed sentences.</p>
+          </div>
+          <div className="landing-card">
+            <h3>2. Confirm before seeing doctor</h3>
+            <p>AROVIA asks short follow-ups, flags urgent symptoms to the nurse, and reads back the summary.</p>
+          </div>
+          <div className="landing-card">
+            <h3>3. Ready in 20 seconds</h3>
+            <p>Doctors open a 9-field English handoff at <a href="/doctor">/doctor</a> before the patient walks in.</p>
+          </div>
+        </div>
+        <p className="landing-doc-link">
+          <a href="/documentation">Read full documentation: how AROVIA solves the OPD problem</a>
+        </p>
+      </section>
     </div>
   );
 }
@@ -95,22 +121,25 @@ function ConsentScreen({ lang, onYes }) {
   );
 }
 
-function TalkScreen({ lang, session, error, voice, onToggleVoice, send, onRestart }) {
+function TalkScreen({ lang, session, error, voice, speechConfig, onToggleVoice, send, onRestart }) {
   const [listening, setListening] = useState(false);
   const [typing, setTyping] = useState(false);
   const [draft, setDraft] = useState('');
   const [cantHear, setCantHear] = useState(0);
   const [blocked, setBlocked] = useState(false);
   const speech = useMemo(() => support(), []);
+  const useWisprStt = speechConfig?.stt === 'wispr' && speech.mediaRecorder;
+  const canListen = useWisprStt || speech.recognition;
+  const stopRecRef = useRef(null);
   const bottom = useRef(null);
   const reply = session?.reply;
   const done = reply?.done;
   const urgent = reply?.phase === 'urgent';
 
   useEffect(() => {
-    if (reply?.speak && !done) speak(reply.speak, lang, voice);
+    if (reply?.speak && !done) speak(reply.speak, lang, voice, { useApiTts: speechConfig?.tts === 'api' });
     return () => stopSpeaking();
-  }, [reply?.speak, done, lang, voice]);
+  }, [reply?.speak, done, lang, voice, speechConfig?.tts]);
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'end' });
@@ -119,11 +148,18 @@ function TalkScreen({ lang, session, error, voice, onToggleVoice, send, onRestar
   const submit = useCallback((payload) => send(() => api.turn(session.id, payload)), [send, session?.id]);
 
   const startListening = useCallback(() => {
-    if (!speech.recognition || listening) return;
+    if (listening && stopRecRef.current) {
+      stopRecRef.current();
+      stopRecRef.current = null;
+      return;
+    }
+    if (!canListen || listening) return;
     stopSpeaking();
     setListening(true);
-    listen(speech.SR, lang, {
+    const runner = useWisprStt ? listenWithWispr : listen;
+    stopRecRef.current = runner(speech.SR, lang, {
       onFinal: (text, confidence) => {
+        stopRecRef.current = null;
         setListening(false);
         if (!text) {
           setCantHear((n) => n + 1);
@@ -132,11 +168,16 @@ function TalkScreen({ lang, session, error, voice, onToggleVoice, send, onRestar
         submit({ text, kind: 'voice', confidence });
       },
       onError: () => {
+        stopRecRef.current = null;
         setListening(false);
         setBlocked(true);
+      },
+      onEnd: () => {
+        stopRecRef.current = null;
+        setListening(false);
       }
     });
-  }, [speech, lang, listening, submit]);
+  }, [canListen, useWisprStt, speech.SR, lang, listening, submit]);
 
   // Pulse the mic once per turn: speak first, then open the mic after the prompt.
   useEffect(() => {
@@ -177,7 +218,7 @@ function TalkScreen({ lang, session, error, voice, onToggleVoice, send, onRestar
 
   const prompt = reply?.phase === 'verify' ? `${t(lang, 'didYouSay')} ${reply.heard}` : reply?.speak || session?.transcript?.at(-1)?.text;
   const chips = reply?.chips || [];
-  const showFallback = cantHear >= 3 || !speech.recognition || blocked;
+  const showFallback = cantHear >= 3 || !canListen || blocked;
 
   return (
     <div className="screen talk">
@@ -227,7 +268,7 @@ function TalkScreen({ lang, session, error, voice, onToggleVoice, send, onRestar
             <button
               className={`mic ${listening ? 'pulse' : ''}`}
               onClick={startListening}
-              disabled={!speech.recognition}
+              disabled={!canListen}
               aria-label={t(lang, 'listening')}
             >
               <Mic />
@@ -246,7 +287,7 @@ function TalkScreen({ lang, session, error, voice, onToggleVoice, send, onRestar
           <button className="btn danger" onClick={() => send(() => api.nurse(session.id))}>{t(lang, 'callNurse')}</button>
         </div>
         {blocked && <p className="warn">{t(lang, 'micBlocked')}</p>}
-        {!speech.recognition && <p className="warn">{t(lang, 'voiceUnavailable')}</p>}
+        {!canListen && <p className="warn">{t(lang, 'voiceUnavailable')}</p>}
       </div>
       <div ref={bottom} />
     </div>
@@ -414,13 +455,16 @@ function Metric({ label, value }) {
 }
 
 export default function App() {
-  const doctor = typeof window !== 'undefined' && window.location.pathname.startsWith('/doctor');
+  const path = typeof window !== 'undefined' ? window.location.pathname : '/';
+  const doctor = path.startsWith('/doctor');
+  const docs = path.startsWith('/documentation');
   return (
     <>
-      {doctor ? <Doctor /> : <Patient />}
+      {doctor ? <Doctor /> : docs ? <Documentation /> : <Patient />}
       <nav className="switch">
-        <a href="/">{typeof window !== 'undefined' && doctor ? 'Patient intake' : 'You are on the patient screen'}</a>
+        <a href="/">{doctor || docs ? 'Patient intake' : 'You are on the patient screen'}</a>
         <a href="/doctor">Doctor queue</a>
+        <a href="/documentation">Documentation</a>
       </nav>
     </>
   );

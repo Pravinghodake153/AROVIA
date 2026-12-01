@@ -28,5 +28,15 @@ export const api = {
   reviewed: (id) => call('POST', `/api/doctor/patient/${id}/reviewed`),
   edit: (id, summary) => call('POST', `/api/doctor/patient/${id}/edit`, { summary }),
   metrics: () => call('GET', '/api/metrics'),
-  reset: () => call('POST', '/api/demo/reset')
+  reset: () => call('POST', '/api/demo/reset'),
+  stt: (audio, lang) => call('POST', '/api/stt', { audio, lang }),
+  tts: async (text, lang) => {
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, lang })
+    });
+    if (!res.ok) throw new Error(`TTS failed (${res.status})`);
+    return res.blob();
+  }
 };
